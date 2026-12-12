@@ -170,93 +170,20 @@ void CustomCarsComponent::initHooks() {
 			LOGERROR("UCarMeshComponent_TA* from caller is null in InitBodyAsset post hook");
 			return;
 		}
+		applyCustomBodyAsset(cmc, "InitBodyAsset post hook");
+	});
 
-		if (!cmc->bLocalPlayer)
-			return;
-
-		// get CustomBodyData
-		if (!validUObject(cmc->BodyAsset)) {
-			LOGERROR("cmc->BodyAsset is null");
-			return;
-		}
-		UProduct_TA *prod = cmc->BodyAsset->GetProduct();
-		if (!prod) {
-			LOGERROR("cmc->BodyAsset->GetProduct() is null");
-			return;
-		}
-		int32_t prodId = prod->GetID();
-
-		CustomBodyData *customBodyData = getCustomBodyDataFromProdId(prodId);
-		if (!customBodyData) {
-			DLOG("Couldn't find custom body data for ID {}", prodId);
+	// NOTE: the engine re-runs SetBodyAsset (resetting cmc->BodyAsset back to the stock UProductAsset_Body_TA)
+	// every time the car respawns in a live match (goal reset, kickoff, demolition), but InitBodyAsset above
+	// only fires on the *first* spawn. Without re-applying here too, the custom body reverts to stock after
+	// every goal until something else (like a manual "Refresh car model") forces InitBodyAsset to run again.
+	hookWithCallerPost(Events::CarMeshComponentBase_TA_SetBodyAsset, [this](ActorWrapper Caller, void *Params, ...) {
+		auto *cmc = UnrealCast<UCarMeshComponent_TA>(reinterpret_cast<UCarMeshComponentBase_TA *>(Caller.memory_address));
+		if (!cmc) {
+			LOGERROR("UCarMeshComponent_TA* from caller is null in SetBodyAsset post hook");
 			return;
 		}
-
-		// get custom USkeletalMesh* (from CustomBodyData)
-		auto *customMesh = Instances.loadObject<USkeletalMesh>(customBodyData->assetPath);
-		if (!customMesh) {
-			LOGERROR("USkeletalMesh* is null from Instances.loadObject");
-			return;
-		}
-		if (!customMesh->IsA<USkeletalMesh>()) {
-			LOGERROR("UObject loaded from \"{}\" isn't a USkeletalMesh", customBodyData->assetPath);
-			return;
-		}
-
-		// apply custom mesh
-		cmc->SetSkeletalMesh(customMesh, false);
-		DLOG("Called cmc->SetSkeletalMesh in InitBodyAsset post hook");
-
-		// apply suspension stiffness scale
-		if (customBodyData->suspensionStiffnessScale && validUObject(cmc->ChassisSpringComponent)) {
-			FVector &springStrength = cmc->ChassisSpringComponent->Spring.Strength;
-			float    scaleFactor    = *customBodyData->suspensionStiffnessScale;
-			springStrength.X *= scaleFactor;
-			springStrength.Y *= scaleFactor;
-			springStrength.Z *= scaleFactor;
-
-			LOG("Scaled ChassisSpringComponent->Spring.Strength by factor of {} ... Now it's: X:{}-Y:{}-Z:{}",
-			    *customBodyData->suspensionStiffnessScale,
-			    springStrength.X,
-			    springStrength.Y,
-			    springStrength.X);
-		}
-
-		UProductAsset_Body_TA *customBodyAsset = nullptr;
-		auto                   it              = m_customBodyProdAssets.find(prodId);
-		if (it != m_customBodyProdAssets.end()) {
-			customBodyAsset = it->second;
-		} else if (validUObject(cmc->BodyAsset)) {
-			UObject *bodyAssetDupResult = cmc->BodyAsset->DuplicateObject(cmc->BodyAsset, nullptr, nullptr);
-			customBodyAsset             = UnrealCast<UProductAsset_Body_TA>(bodyAssetDupResult);
-			if (customBodyAsset) {
-				Instances.markInvincible(customBodyAsset);
-				m_customBodyProdAssets[prodId] = customBodyAsset;
-				DLOG("Marked duped UProductAsset_Body_TA instance as invincible and cached it: {}", customBodyAsset);
-			}
-		}
-		if (!validUObject(customBodyAsset)) {
-			LOGERROR("Custom body asset is null");
-			return;
-		}
-
-		// set custom material indices
-		if (customBodyData->chassisMatIndex) {
-			customBodyAsset->ChassisMaterialIndex = *customBodyData->chassisMatIndex;
-			LOG("Set ChassisMaterialIndex to {}", customBodyAsset->ChassisMaterialIndex);
-		}
-		if (customBodyData->skinMatIndex) {
-			customBodyAsset->SkinMaterialIndex = *customBodyData->skinMatIndex;
-			LOG("Set SkinMaterialIndex to {}", customBodyAsset->SkinMaterialIndex);
-		}
-		if (customBodyData->brakelightMatIndex) {
-			customBodyAsset->BrakelightMaterialIndex = *customBodyData->brakelightMatIndex;
-			LOG("Set BrakelightMaterialIndex to {}", customBodyAsset->BrakelightMaterialIndex);
-		}
-
-		// set custom UProductAsset_Body_TA on cmc
-		cmc->BodyAsset = customBodyAsset;
-		DLOG("Set cmc->BodyAsset to be customBodyAsset ({})", customBodyAsset);
+		applyCustomBodyAsset(cmc, "SetBodyAsset post hook (respawn/goal reset)");
 	});
 
 	hookWithCallerPost(Events::CarMeshComponent_TA_ApplyPaintSettings, [this](ActorWrapper Caller, void *Params, ...) {
@@ -329,6 +256,106 @@ void CustomCarsComponent::initHooks() {
 
 // ##############################################################################################################
 //  WARNING: These functions assume the param pointers aren't null!
+
+// Applies the custom mesh / suspension scale / material indices to cmc's body asset.
+// Called from both the InitBodyAsset hook (first spawn) and the SetBodyAsset hook (every respawn,
+// including goal resets), since the engine can reset cmc->BodyAsset back to stock without InitBodyAsset re-firing.
+void CustomCarsComponent::applyCustomBodyAsset(UCarMeshComponent_TA *cmc, const char *context) {
+	if (!cmc->bLocalPlayer)
+		return;
+
+	// get CustomBodyData
+	if (!validUObject(cmc->BodyAsset)) {
+		LOGERROR("cmc->BodyAsset is null ({})", context);
+		return;
+	}
+	UProduct_TA *prod = cmc->BodyAsset->GetProduct();
+	if (!prod) {
+		LOGERROR("cmc->BodyAsset->GetProduct() is null ({})", context);
+		return;
+	}
+	int32_t prodId = prod->GetID();
+
+	CustomBodyData *customBodyData = getCustomBodyDataFromProdId(prodId);
+	if (!customBodyData) {
+		DLOG("Couldn't find custom body data for ID {} ({})", prodId, context);
+		return;
+	}
+
+	// already applied for this prodId in this hook pass? avoid redundant mesh-set thrash
+	UProductAsset_Body_TA *existingCustomAsset = nullptr;
+	auto                   existingIt          = m_customBodyProdAssets.find(prodId);
+	if (existingIt != m_customBodyProdAssets.end())
+		existingCustomAsset = existingIt->second;
+	if (validUObject(existingCustomAsset) && cmc->BodyAsset == existingCustomAsset) {
+		DLOG("Custom body asset already applied for ID {} ({}), skipping", prodId, context);
+		return;
+	}
+
+	// get custom USkeletalMesh* (from CustomBodyData)
+	auto *customMesh = Instances.loadObject<USkeletalMesh>(customBodyData->assetPath);
+	if (!customMesh) {
+		LOGERROR("USkeletalMesh* is null from Instances.loadObject ({})", context);
+		return;
+	}
+	if (!customMesh->IsA<USkeletalMesh>()) {
+		LOGERROR("UObject loaded from \"{}\" isn't a USkeletalMesh ({})", customBodyData->assetPath, context);
+		return;
+	}
+
+	// apply custom mesh
+	cmc->SetSkeletalMesh(customMesh, false);
+	DLOG("Called cmc->SetSkeletalMesh ({})", context);
+
+	// apply suspension stiffness scale
+	if (customBodyData->suspensionStiffnessScale && validUObject(cmc->ChassisSpringComponent)) {
+		FVector &springStrength = cmc->ChassisSpringComponent->Spring.Strength;
+		float    scaleFactor    = *customBodyData->suspensionStiffnessScale;
+		springStrength.X *= scaleFactor;
+		springStrength.Y *= scaleFactor;
+		springStrength.Z *= scaleFactor;
+
+		LOG("Scaled ChassisSpringComponent->Spring.Strength by factor of {} ... Now it's: X:{}-Y:{}-Z:{} ({})",
+		    *customBodyData->suspensionStiffnessScale,
+		    springStrength.X,
+		    springStrength.Y,
+		    springStrength.X,
+		    context);
+	}
+
+	UProductAsset_Body_TA *customBodyAsset = existingCustomAsset;
+	if (!validUObject(customBodyAsset) && validUObject(cmc->BodyAsset)) {
+		UObject *bodyAssetDupResult = cmc->BodyAsset->DuplicateObject(cmc->BodyAsset, nullptr, nullptr);
+		customBodyAsset             = UnrealCast<UProductAsset_Body_TA>(bodyAssetDupResult);
+		if (customBodyAsset) {
+			Instances.markInvincible(customBodyAsset);
+			m_customBodyProdAssets[prodId] = customBodyAsset;
+			DLOG("Marked duped UProductAsset_Body_TA instance as invincible and cached it: {} ({})", customBodyAsset, context);
+		}
+	}
+	if (!validUObject(customBodyAsset)) {
+		LOGERROR("Custom body asset is null ({})", context);
+		return;
+	}
+
+	// set custom material indices
+	if (customBodyData->chassisMatIndex) {
+		customBodyAsset->ChassisMaterialIndex = *customBodyData->chassisMatIndex;
+		LOG("Set ChassisMaterialIndex to {} ({})", customBodyAsset->ChassisMaterialIndex, context);
+	}
+	if (customBodyData->skinMatIndex) {
+		customBodyAsset->SkinMaterialIndex = *customBodyData->skinMatIndex;
+		LOG("Set SkinMaterialIndex to {} ({})", customBodyAsset->SkinMaterialIndex, context);
+	}
+	if (customBodyData->brakelightMatIndex) {
+		customBodyAsset->BrakelightMaterialIndex = *customBodyData->brakelightMatIndex;
+		LOG("Set BrakelightMaterialIndex to {} ({})", customBodyAsset->BrakelightMaterialIndex, context);
+	}
+
+	// set custom UProductAsset_Body_TA on cmc
+	cmc->BodyAsset = customBodyAsset;
+	DLOG("Set cmc->BodyAsset to be customBodyAsset ({}) ({})", customBodyAsset, context);
+}
 
 void CustomCarsComponent::hideTrails(UCarMeshComponent_TA *cmc, CustomBodyData *customBodyData) {
 	auto *car = UnrealCast<ACar_TA>(cmc->Owner);

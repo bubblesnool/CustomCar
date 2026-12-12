@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(CustomCar VERSION 1.0.10)
+project(CustomCar VERSION 1.0.12)
 
 set(CMAKE_CXX_STANDARD 20)
 

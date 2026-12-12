@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.0.12
+- Fixed custom car body/wheels/paint reverting to stock after goal resets, kickoffs, and demolitions in live matches (re-apply custom body on `SetBodyAsset`, not just the initial `InitBodyAsset`)
+
 ## v1.0.10
 - Updated internal SDK to match latest RL version (v2.78)
 

@@ -70,6 +70,7 @@ private:
 private:
 	// ############################################################################################
 
+	void applyCustomBodyAsset(UCarMeshComponent_TA *cmc, const char *context);
 	void hideTrails(UCarMeshComponent_TA *cmc, CustomBodyData *customBodyData);
 	void hideTrails(ACar_TA *car, CustomBodyData *customBodyData);
 	void hideWheels(UCarMeshComponent_TA *cmc, CustomBodyData *customBodyData);
